@@ -15,13 +15,15 @@ decoding. No custom OpenCode build is required.
 
 ## Configuration
 
-Install the package through OpenCode's V2 `plugins` configuration:
+Unpack the `.tgz` asset from the GitHub release and point OpenCode's V2 `plugins`
+configuration at the extracted `package` directory. Replace the example path
+and model below.
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [{
-    "package": "@kerneloops/opencode-permission-reviewer@0.1.0",
+    "package": "/path/to/opencode-permission-reviewer-0.1.1/package",
     "options": {
       "model": { "providerID": "your-provider", "id": "your-model" },
       "timeoutMs": 15000
@@ -38,11 +40,24 @@ identifies clear high-impact risks; it contains no personal standing permissions
 Invalid configuration denies pending asks, rather than disabling the reviewer.
 Remove the plugin from configuration to disable it deliberately.
 
-Model errors, timeouts, cancellation, malformed responses, oversized requests
-(over 32 KiB), and more than four concurrent reviews deny the affected request.
-An unanswered model request never becomes an approval. Cleanup aborts pending
-requests and disposes the hook. Cancellation is best-effort at the provider;
-the hook has its own timeout even if the provider ignores abort.
+## Limits and failures
+
+The reviewer denies requests it cannot serialise or whose request JSON exceeds
+32 KiB. It accepts only `{"decision":"ask"}` or `{"decision":"deny"}` with
+optional whitespace, up to 256 bytes. A provider error or any other response
+denies the request. The hook sets a fixed `event.message` that distinguishes a
+model veto from a review failure without quoting the request, reply or error.
+
+The timeout includes preparing the request. The reviewer checks elapsed time
+before calling the provider and again when the call settles. A blocked event
+loop can delay the denial, but a late `ask` cannot reach the human approval
+flow. A timeout denies the request and signals cancellation. Unloading the
+plugin does the same for every pending review and removes the hook.
+
+Each plugin instance admits up to four concurrent reviews. Cancellation is
+best-effort. If a provider ignores it, the call keeps its slot until it resolves
+or rejects. If all four calls hang, the reviewer denies new requests without
+calling the provider. It does not queue or retry them.
 
 ## Threat model and privacy
 

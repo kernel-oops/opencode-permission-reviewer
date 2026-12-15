@@ -1,6 +1,6 @@
 {
   "name": "@kerneloops/opencode-permission-reviewer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Conservative model-assisted permission vetoes for stock OpenCode 2.2",
   "type": "module",
   "exports": { ".": "./src/index.js" },

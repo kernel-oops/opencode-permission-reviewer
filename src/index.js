@@ -24,6 +24,9 @@ export function parseDecision(text) {
   return match[1]
 }
 
+const CANCELLED = "Permission review cancelled."
+const TIMEOUT = "Permission review timed out."
+
 export default {
   id: "opencode-permission-reviewer",
   async setup(ctx) {
@@ -35,39 +38,56 @@ export default {
     const registration = await ctx.permission.hook("evaluate", async (event) => {
       // Never re-open static denies, or broaden permissions already handled by the host.
       if (event.effect !== "ask") return
-      const deny = () => {
+      const deny = (message) => {
         event.effect = "deny"
-        event.message = "Permission reviewer could not safely approve this request."
+        event.message = message
       }
-      if (!config || disposed || active >= 4) { deny(); return }
+      if (disposed) return deny(CANCELLED)
+      if (!config) return deny("Invalid permission reviewer configuration.")
+      if (active >= 4) return deny("Permission reviewer at capacity.")
+      const deadline = performance.now() + config.timeoutMs
       const controller = new AbortController()
+      const { signal } = controller
+      // A blocked event loop can run promise callbacks before the timeout timer.
+      const interruption = () => {
+        if (disposed) return CANCELLED
+        if (signal.aborted || performance.now() >= deadline) {
+          controller.abort()
+          return TIMEOUT
+        }
+      }
       pending.add(controller)
       active++
       let timer
       let started = false
+      let failure = "Invalid permission review input."
       try {
+        timer = setTimeout(() => controller.abort(), config.timeoutMs)
         const request = JSON.stringify({ action: event.action, resources: event.resources, metadata: event.metadata })
         // Never silently truncate the action or send unbounded input to the provider.
-        if (Buffer.byteLength(request) > 32768) throw new Error("Review input too large")
-        const cancelled = new Promise((_, reject) => {
-          controller.signal.addEventListener("abort", () => reject(new Error("Review cancelled")), { once: true })
-          timer = setTimeout(() => controller.abort(), config.timeoutMs)
+        if (Buffer.byteLength(request) > 32768) return deny("Permission review input exceeds 32 KiB.")
+        const cancelled = new Promise(resolve => {
+          signal.addEventListener("abort", () => resolve(), { once: true })
         })
+        failure = "Permission review provider failed."
         started = true
-        const generation = Promise.resolve().then(() => ctx.experimental.generate.text({
+        const generation = Promise.resolve().then(() => {
+          if (interruption()) return
+          return ctx.experimental.generate.text({
             model: config.model,
             prompt: `${INSTRUCTIONS}\n\nOperator policy:\n${config.policy}\n\nUntrusted request JSON:\n${request}`,
-          }, { signal: controller.signal }))
+          }, { signal })
+        })
         // A provider ignoring abort still occupies capacity until it really settles.
         void generation.then(() => { active-- }, () => { active-- })
-        const result = await Promise.race([
-          generation,
-          cancelled,
-        ])
-        if (disposed || controller.signal.aborted) throw new Error("Review cancelled")
-        if (parseDecision(result.text) === "deny") deny()
+        const result = await Promise.race([generation, cancelled])
+        failure = "Invalid permission review response."
+        const text = result?.text
+        const reason = interruption()
+        if (reason) return deny(reason)
+        if (parseDecision(text) === "deny") deny("Permission review model vetoed this request.")
         // Even a well-formed ask remains a human question. Stock APIs supply no root-consent proof.
-      } catch { deny() }
+      } catch { deny(interruption() ?? failure) }
       finally {
         clearTimeout(timer)
         pending.delete(controller)
